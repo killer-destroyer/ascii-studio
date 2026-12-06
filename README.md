@@ -22,7 +22,7 @@
 
 ## Скачать
 
-Готовое приложение лежит в [Releases](https://github.com/killer-destroyer/ascii-studio/releases): скачай `ASCII-Studio-1.0-macOS.zip`, распакуй и перетащи `ASCII Studio.app` в «Программы».
+Готовое приложение лежит в [Releases](https://github.com/killer-destroyer/ascii-studio/releases): скачай `ASCII-Studio-<версия>-macOS.zip`, распакуй и перетащи `ASCII Studio.app` в «Программы».
 
 Приложение не подписано сертификатом Apple, поэтому при первом запуске macOS его заблокирует. Варианты:
 
@@ -75,13 +75,13 @@ cd ascii-studio
 ./build.sh --zip
 ```
 
-— ещё архив `ASCII-Studio-1.0-macOS.zip` для GitHub Releases.
+— ещё архив `ASCII-Studio-<версия>-macOS.zip` для GitHub Releases.
 
 ```bash
 ./build.sh --dmg
 ```
 
-— ещё `ASCII Studio-1.0.dmg` через `jpackage`: внутри своя урезанная Java (~26 МБ), устанавливать Java отдельно не нужно.
+— ещё `ASCII Studio-<версия>.dmg` через `jpackage`: внутри своя урезанная Java (~26 МБ), устанавливать Java отдельно не нужно.
 
 ## Запуск
 
