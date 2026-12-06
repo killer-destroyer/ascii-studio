@@ -1,0 +1,16 @@
+#!/bin/bash
+RES="$(cd "$(dirname "$0")/../Resources" && pwd)"
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+JAVA=""
+JH="$(/usr/libexec/java_home 2>/dev/null)"
+[ -n "$JH" ] && [ -x "$JH/bin/java" ] && JAVA="$JH/bin/java"
+if [ -z "$JAVA" ]; then
+  for j in /opt/homebrew/opt/openjdk/bin/java /usr/local/opt/openjdk/bin/java "$HOME"/Library/Java/JavaVirtualMachines/*/Contents/Home/bin/java; do
+    [ -x "$j" ] && JAVA="$j" && break
+  done
+fi
+if [ -z "$JAVA" ]; then
+  osascript -e 'display alert "ASCII Studio" message "Не нашёл Java. Установи её в Терминале: brew install openjdk"'
+  exit 1
+fi
+exec "$JAVA" -Xmx2g -Xdock:name="ASCII Studio" -Xdock:icon="$RES/icon.png" -Dapple.awt.application.name="ASCII Studio" -jar "$RES/ascii-studio.jar"
