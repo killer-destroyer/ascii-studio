@@ -198,10 +198,11 @@ public class AsciiStudio {
 
     public static void main(String[] args) throws Exception {
         if (args.length > 0) {
+            System.setProperty("java.awt.headless", "true");
             File in = new File(args[0]);
             Settings s = new Settings();
-            if (args.length > 1) s.cols = Integer.parseInt(args[1]);
-            if (args.length > 2) s.mode = Arrays.asList("matrix", "color", "white", "paper").indexOf(args[2]) < 0 ? 0 : Arrays.asList("matrix", "color", "white", "paper").indexOf(args[2]);
+            if (args.length > 1) s.cols = Math.max(30, Math.min(320, Integer.parseInt(args[1])));
+            if (args.length > 2) s.mode = Math.max(0, List.of("matrix", "color", "white", "paper").indexOf(args[2]));
             File dir = in.getAbsoluteFile().getParentFile();
             if (VIDEO.contains(ext(in))) {
                 convertVideo(in, new File(dir, base(in) + "_ascii.mp4"), s, (d, t, w) -> System.out.print("\r" + w + " " + d + "/" + t));
@@ -412,9 +413,12 @@ public class AsciiStudio {
                 if (ff == null) throw new RuntimeException("для видео нужен ffmpeg: brew install ffmpeg");
                 File tmp = File.createTempFile("ascii", ".png");
                 tmp.deleteOnExit();
-                try { AsciiStudio.run(ff, "-y", "-ss", "1", "-i", f.getAbsolutePath(), "-frames:v", "1", "-vf", "scale='min(1280,iw)':-2", tmp.getAbsolutePath()); }
-                catch (Exception e) { AsciiStudio.run(ff, "-y", "-i", f.getAbsolutePath(), "-frames:v", "1", "-vf", "scale='min(1280,iw)':-2", tmp.getAbsolutePath()); }
-                return ImageIO.read(tmp);
+                BufferedImage img = null;
+                try { AsciiStudio.run(ff, "-y", "-ss", "1", "-i", f.getAbsolutePath(), "-frames:v", "1", "-vf", "scale='min(1280,iw)':-2", tmp.getAbsolutePath()); img = ImageIO.read(tmp); }
+                catch (Exception ignored) {}
+                if (img == null) { AsciiStudio.run(ff, "-y", "-i", f.getAbsolutePath(), "-frames:v", "1", "-vf", "scale='min(1280,iw)':-2", tmp.getAbsolutePath()); img = ImageIO.read(tmp); }
+                if (img == null) throw new RuntimeException("не получилось достать кадр из видео");
+                return img;
             }
             protected void done() {
                 try {
