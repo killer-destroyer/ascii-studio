@@ -24,16 +24,27 @@ public class AsciiStudio {
 
     static class Settings {
         int cols = 140, bright = 0, contrast = 10, fontSize = 12, mode = 0;
-        boolean invert = false, steady = false;
+        boolean invert = false, steady = false, autoBg = true;
         String ramp = RAMPS[0][1];
         float zoom = 1;
-        float[] lastL;
-        int[] lastP;
+        Boolean lastFlip;
+
+        boolean flip(float[] ls, boolean paper) {
+            if (!autoBg) return false;
+            int[] hist = new int[101];
+            for (float l : ls) hist[Math.round((paper ? 1 - l : l) * 100)]++;
+            int acc = 0, med = 0;
+            for (; med < 100; med++) if ((acc += hist[med]) * 2 >= ls.length) break;
+            float m = med / 100f;
+            boolean f = steady && lastFlip != null ? (lastFlip ? m > 0.4f : m > 0.6f) : m > 0.5f;
+            if (steady) lastFlip = f;
+            return f;
+        }
 
         Settings copy() {
             Settings s = new Settings();
             s.cols = cols; s.bright = bright; s.contrast = contrast; s.fontSize = fontSize;
-            s.mode = mode; s.invert = invert; s.ramp = ramp;
+            s.mode = mode; s.invert = invert; s.ramp = ramp; s.autoBg = autoBg;
             return s;
         }
 
@@ -65,12 +76,8 @@ public class AsciiStudio {
             String r = ramp != null && ramp.length() > 1 ? ramp : " @";
             int n = r.length() - 1;
             float k = (100 + contrast) / 100f, b = bright / 100f;
-            if (steady && (lastL == null || lastL.length != cols * rows)) {
-                lastL = new float[cols * rows];
-                lastP = new int[cols * rows];
-                Arrays.fill(lastL, -1);
-            }
-            float tol = Math.max(1.5f / n, 0.06f);
+            float[] ls = new float[cols * rows];
+            int[] ps = new int[cols * rows];
 
             for (int y = 0; y < rows; y++) {
                 for (int x = 0; x < cols; x++) {
@@ -78,18 +85,17 @@ public class AsciiStudio {
                     int red = (p >> 16) & 255, green = (p >> 8) & 255, blue = p & 255;
                     float l = (0.299f * red + 0.587f * green + 0.114f * blue) / 255f;
                     l = Math.min(1, Math.max(0, (l - 0.5f) * k + 0.5f + b));
-                    if (steady) {
-                        int i = y * cols + x;
-                        if (lastL[i] >= 0 && Math.abs(l - lastL[i]) < tol) {
-                            l = lastL[i];
-                            p = lastP[i];
-                            red = (p >> 16) & 255; green = (p >> 8) & 255; blue = p & 255;
-                        } else {
-                            lastL[i] = l;
-                            lastP[i] = p;
-                        }
-                    }
                     if (invert) l = 1 - l;
+                    ls[y * cols + x] = l;
+                    ps[y * cols + x] = p;
+                }
+            }
+            boolean flip = flip(ls, paper);
+            for (int y = 0; y < rows; y++) {
+                for (int x = 0; x < cols; x++) {
+                    float l = flip ? 1 - ls[y * cols + x] : ls[y * cols + x];
+                    int p = ps[y * cols + x];
+                    int red = (p >> 16) & 255, green = (p >> 8) & 255, blue = p & 255;
                     char c = r.charAt(Math.round((paper ? 1 - l : l) * n));
                     if (text != null) text.append(c);
                     if (c == ' ') continue;
@@ -198,7 +204,7 @@ public class AsciiStudio {
             int rate = audio(ff, in, pcm);
             List<String> cmd = new ArrayList<>(List.of(ff, "-y", "-framerate", "24", "-i", done.resolve("f_%05d.png").toString()));
             if (rate > 0) cmd.addAll(List.of("-f", "s16le", "-ar", String.valueOf(rate), "-ac", "2", "-i", pcm.toString(),
-                    "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-shortest"));
+                    "-af", "apad", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-shortest"));
             List<String> tail = List.of("-pix_fmt", "yuv420p", "-movflags", "+faststart", out.getAbsolutePath());
             List<String> hevc = new ArrayList<>(cmd);
             hevc.addAll(List.of("-c:v", "hevc_videotoolbox", "-q:v", "35", "-tag:v", "hvc1"));
@@ -220,16 +226,7 @@ public class AsciiStudio {
     static int audio(String ff, File in, Path pcm) {
         try { run(ff, "-y", "-i", in.getAbsolutePath(), "-map", "0:a:0", "-ac", "2", "-ar", "48000", "-f", "s16le", pcm.toString()); }
         catch (Exception e) { return 0; }
-        double got = pcm.toFile().length() / 4.0 / 48000;
-        if (got <= 0) return 0;
-        try {
-            Process p = new ProcessBuilder(new File(new File(ff).getParentFile(), "ffprobe").getPath(), "-v", "error",
-                    "-select_streams", "a:0", "-show_entries", "stream=duration", "-of", "csv=p=0", in.getAbsolutePath()).start();
-            double want = Double.parseDouble(new String(p.getInputStream().readAllBytes()).trim());
-            p.waitFor();
-            if (want > 0 && Math.abs(got / want - 1) > 0.1) return (int) Math.round(48000 * got / want);
-        } catch (Exception ignored) {}
-        return 48000;
+        return pcm.toFile().length() > 0 ? 48000 : 0;
     }
 
     Settings st = new Settings();
@@ -368,6 +365,9 @@ public class AsciiStudio {
         JCheckBox inv = new JCheckBox("Инвертировать");
         inv.addActionListener(e -> { st.invert = inv.isSelected(); refresh(); });
         add(side, inv);
+        JCheckBox autoBg = new JCheckBox("Пустой фон (авто-инверсия)", st.autoBg);
+        autoBg.addActionListener(e -> { st.autoBg = autoBg.isSelected(); refresh(); });
+        add(side, autoBg);
         side.add(Box.createVerticalStrut(12));
 
         JButton png = new JButton("Сохранить PNG");
