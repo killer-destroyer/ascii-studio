@@ -46,7 +46,7 @@ cp "$BUILD/ascii-studio.jar" packaging/icon.icns packaging/icon.png "$APP/Conten
 if [ "$MAKE_ZIP" = 1 ]; then
   ZIP="$BUILD/ASCII-Studio-$VERSION-macOS.zip"
   echo "==> $ZIP"
-  ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+  ditto -c -k --norsrc --noextattr --keepParent "$APP" "$ZIP"
 fi
 
 if [ "$MAKE_DMG" = 1 ]; then
