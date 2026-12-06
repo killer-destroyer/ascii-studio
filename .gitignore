@@ -1,0 +1,7 @@
+build/
+out/
+*.jar
+*.app
+*.zip
+*.dmg
+.DS_Store
