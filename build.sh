@@ -8,15 +8,19 @@ VERSION="$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" packagi
 
 MAKE_ZIP=0
 MAKE_DMG=0
+MAKE_INSTALL=0
 for arg in "$@"; do
   case "$arg" in
     --zip) MAKE_ZIP=1 ;;
     --dmg) MAKE_DMG=1 ;;
+    --install) MAKE_INSTALL=1 ;;
     -h|--help)
-      echo "Использование: ./build.sh [--zip] [--dmg]"
+      echo "Использование: ./build.sh [--zip] [--dmg] [--install]"
       echo "  без флагов  build/ascii-studio.jar и build/$APP_NAME.app"
       echo "  --zip       ещё архив .app для GitHub Releases"
       echo "  --dmg       ещё .dmg со встроенной Java (нужен jpackage)"
+      echo "  --install   поставить в /Applications вместо старой версии;"
+      echo "              старая уходит в Корзину, других копий в системе не остаётся"
       exit 0 ;;
     *) echo "Неизвестный флаг: $arg" >&2; exit 1 ;;
   esac
@@ -70,4 +74,27 @@ if [ "$MAKE_DMG" = 1 ]; then
   fi
 fi
 
-echo "Готово: $APP"
+if [ "$MAKE_INSTALL" = 1 ]; then
+  DEST="/Applications/$APP_NAME.app"
+  LSR=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+  echo "==> Установка в $DEST"
+  if [ -e "$DEST" ]; then
+    OLD="$HOME/.Trash/$APP_NAME (старая $(date +%Y-%m-%d_%H%M%S)).app"
+    mv "$DEST" "$OLD"
+    "$LSR" -u "$OLD" 2>/dev/null || true
+  fi
+  ditto "$APP" "$DEST"
+  rm -rf "$APP"
+  "$LSR" -gc 2>/dev/null || true
+  "$LSR" -dump 2>/dev/null | sed -n 's/^path: *\(.*\) (0x[0-9a-f]*)$/\1/p' | grep -F "$APP_NAME" | sort -u |
+    while IFS= read -r p; do
+      [ "$p" = "$DEST" ] || "$LSR" -u "$p" 2>/dev/null || true
+    done
+  "$LSR" -f "$DEST"
+  if pgrep -f "ascii-studio.jar" >/dev/null; then
+    echo "ASCII Studio сейчас открыта — закрой её и открой заново из «Программ»"
+  fi
+  echo "Готово: $DEST"
+else
+  echo "Готово: $APP"
+fi

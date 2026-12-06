@@ -83,9 +83,15 @@ cd ascii-studio
 
 — ещё `ASCII Studio-<версия>.dmg` через `jpackage`: внутри своя урезанная Java (~26 МБ), устанавливать Java отдельно не нужно.
 
+```bash
+./build.sh --install
+```
+
+— поставить сборку в «Программы» вместо старой версии. Старая уходит в Корзину, копия из `build/` удаляется, а другие ASCII Studio вычищаются из системной базы приложений. В итоге в списке приложений macOS остаётся ровно одна ASCII Studio.
+
 ## Запуск
 
-Двойной клик по `build/ASCII Studio.app` или:
+После `./build.sh --install` — из «Программ». Без установки — двойной клик по `build/ASCII Studio.app` или:
 
 ```bash
 open "build/ASCII Studio.app"
