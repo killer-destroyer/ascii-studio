@@ -24,8 +24,11 @@ public class AsciiStudio {
 
     static class Settings {
         int cols = 140, bright = 0, contrast = 10, fontSize = 12, mode = 0;
-        boolean invert = false;
+        boolean invert = false, steady = false;
         String ramp = RAMPS[0][1];
+        float zoom = 1;
+        float[] lastL;
+        int[] lastP;
 
         Settings copy() {
             Settings s = new Settings();
@@ -35,14 +38,16 @@ public class AsciiStudio {
         }
 
         BufferedImage render(BufferedImage img, StringBuilder text) {
-            Font font = new Font(Font.MONOSPACED, Font.BOLD, fontSize);
+            Font base = new Font(Font.MONOSPACED, Font.BOLD, fontSize);
+            Font font = zoom == 1 ? base : base.deriveFont(fontSize * zoom);
             Graphics2D probe = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB).createGraphics();
-            FontMetrics fm = probe.getFontMetrics(font);
+            FontMetrics fm = probe.getFontMetrics(font), bm = probe.getFontMetrics(base);
             int cw = Math.max(1, fm.charWidth('M'));
             int ch = Math.max(1, fm.getAscent() + fm.getDescent());
+            float aspect = (float) Math.max(1, bm.charWidth('M')) / Math.max(1, bm.getAscent() + bm.getDescent());
             probe.dispose();
 
-            int rows = Math.max(1, Math.round((float) img.getHeight() / img.getWidth() * cols * cw / ch));
+            int rows = Math.max(1, Math.round((float) img.getHeight() / img.getWidth() * cols * aspect));
             BufferedImage small = downscale(img, cols, rows);
             int width = cols * cw, height = rows * ch;
             width += width % 2;
@@ -60,6 +65,12 @@ public class AsciiStudio {
             String r = ramp != null && ramp.length() > 1 ? ramp : " @";
             int n = r.length() - 1;
             float k = (100 + contrast) / 100f, b = bright / 100f;
+            if (steady && (lastL == null || lastL.length != cols * rows)) {
+                lastL = new float[cols * rows];
+                lastP = new int[cols * rows];
+                Arrays.fill(lastL, -1);
+            }
+            float tol = Math.max(1.5f / n, 0.06f);
 
             for (int y = 0; y < rows; y++) {
                 for (int x = 0; x < cols; x++) {
@@ -67,6 +78,17 @@ public class AsciiStudio {
                     int red = (p >> 16) & 255, green = (p >> 8) & 255, blue = p & 255;
                     float l = (0.299f * red + 0.587f * green + 0.114f * blue) / 255f;
                     l = Math.min(1, Math.max(0, (l - 0.5f) * k + 0.5f + b));
+                    if (steady) {
+                        int i = y * cols + x;
+                        if (lastL[i] >= 0 && Math.abs(l - lastL[i]) < tol) {
+                            l = lastL[i];
+                            p = lastP[i];
+                            red = (p >> 16) & 255; green = (p >> 8) & 255; blue = p & 255;
+                        } else {
+                            lastL[i] = l;
+                            lastP[i] = p;
+                        }
+                    }
                     if (invert) l = 1 - l;
                     char c = r.charAt(Math.round((paper ? 1 - l : l) * n));
                     if (text != null) text.append(c);
@@ -164,20 +186,50 @@ public class AsciiStudio {
             File[] list = frames.toFile().listFiles();
             if (list == null || list.length == 0) throw new RuntimeException("в видео не нашлось кадров");
             Arrays.sort(list);
+            Settings v = s.copy();
+            v.steady = true;
             for (int i = 0; i < list.length; i++) {
                 BufferedImage img = ImageIO.read(list[i]);
-                ImageIO.write(s.render(img, null), "png", done.resolve(list[i].getName()).toFile());
+                ImageIO.write(v.render(img, null), "png", done.resolve(list[i].getName()).toFile());
                 pr.step(i + 1, list.length, "Рисую кадры");
             }
             pr.step(list.length, list.length, "Собираю видео со звуком");
-            run(ff, "-y", "-framerate", "24", "-i", done.resolve("f_%05d.png").toString(),
-                    "-i", in.getAbsolutePath(), "-map", "0:v", "-map", "1:a?", "-c:v", "libx264", "-preset", "veryfast",
-                    "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", out.getAbsolutePath());
+            Path pcm = tmp.resolve("audio.pcm");
+            int rate = audio(ff, in, pcm);
+            List<String> cmd = new ArrayList<>(List.of(ff, "-y", "-framerate", "24", "-i", done.resolve("f_%05d.png").toString()));
+            if (rate > 0) cmd.addAll(List.of("-f", "s16le", "-ar", String.valueOf(rate), "-ac", "2", "-i", pcm.toString(),
+                    "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-shortest"));
+            List<String> tail = List.of("-pix_fmt", "yuv420p", "-movflags", "+faststart", out.getAbsolutePath());
+            List<String> hevc = new ArrayList<>(cmd);
+            hevc.addAll(List.of("-c:v", "hevc_videotoolbox", "-q:v", "35", "-tag:v", "hvc1"));
+            hevc.addAll(tail);
+            try {
+                run(hevc.toArray(new String[0]));
+            } catch (Exception e) {
+                cmd.addAll(List.of("-c:v", "libx264", "-preset", "faster", "-tune", "animation", "-crf", "23"));
+                cmd.addAll(tail);
+                run(cmd.toArray(new String[0]));
+            }
         } finally {
             try (var walk = Files.walk(tmp)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
             }
         }
+    }
+
+    static int audio(String ff, File in, Path pcm) {
+        try { run(ff, "-y", "-i", in.getAbsolutePath(), "-map", "0:a:0", "-ac", "2", "-ar", "48000", "-f", "s16le", pcm.toString()); }
+        catch (Exception e) { return 0; }
+        double got = pcm.toFile().length() / 4.0 / 48000;
+        if (got <= 0) return 0;
+        try {
+            Process p = new ProcessBuilder(new File(new File(ff).getParentFile(), "ffprobe").getPath(), "-v", "error",
+                    "-select_streams", "a:0", "-show_entries", "stream=duration", "-of", "csv=p=0", in.getAbsolutePath()).start();
+            double want = Double.parseDouble(new String(p.getInputStream().readAllBytes()).trim());
+            p.waitFor();
+            if (want > 0 && Math.abs(got / want - 1) > 0.1) return (int) Math.round(48000 * got / want);
+        } catch (Exception ignored) {}
+        return 48000;
     }
 
     Settings st = new Settings();
@@ -243,6 +295,9 @@ public class AsciiStudio {
             }
         };
         preview.setPreferredSize(new Dimension(900, 620));
+        preview.addComponentListener(new java.awt.event.ComponentAdapter() {
+            public void componentResized(java.awt.event.ComponentEvent e) { refresh(); }
+        });
         preview.setTransferHandler(new TransferHandler() {
             public boolean canImport(TransferSupport s) {
                 return s.isDataFlavorSupported(DataFlavor.javaFileListFlavor);
@@ -385,6 +440,7 @@ public class AsciiStudio {
         busy = true;
         Settings s = st.copy();
         BufferedImage src = source;
+        s.zoom = fit(src);
         new SwingWorker<BufferedImage, Void>() {
             StringBuilder sb = new StringBuilder();
             protected BufferedImage doInBackground() { return s.render(src, sb); }
@@ -395,6 +451,16 @@ public class AsciiStudio {
                 if (dirty) { dirty = false; rerender(); }
             }
         }.execute();
+    }
+
+    float fit(BufferedImage src) {
+        if (preview.getWidth() <= 0 || preview.getHeight() <= 0) return 1;
+        GraphicsConfiguration gc = preview.getGraphicsConfiguration();
+        double sx = gc == null ? 1 : gc.getDefaultTransform().getScaleX();
+        FontMetrics bm = preview.getFontMetrics(new Font(Font.MONOSPACED, Font.BOLD, st.fontSize));
+        double w = st.cols * Math.max(1, bm.charWidth('M')), h = w * src.getHeight() / src.getWidth();
+        double z = Math.min(preview.getWidth() * sx / w, preview.getHeight() * sx / h);
+        return (float) Math.max(0.5, Math.min(4, z));
     }
 
     void chooseFile() {
@@ -451,7 +517,7 @@ public class AsciiStudio {
         if (result == null) return;
         File out = askSave("_ascii.png");
         if (out == null) return;
-        try { ImageIO.write(result, "png", out); status.setText("Сохранено: " + out.getName()); reveal(out); }
+        try { ImageIO.write(st.copy().render(source, null), "png", out); status.setText("Сохранено: " + out.getName()); reveal(out); }
         catch (Exception e) { status.setText("Не сохранилось: " + e.getMessage()); }
     }
 
