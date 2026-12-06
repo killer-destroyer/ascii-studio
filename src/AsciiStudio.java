@@ -24,21 +24,33 @@ public class AsciiStudio {
 
     static class Settings {
         int cols = 140, bright = 0, contrast = 10, fontSize = 12, mode = 0;
-        boolean invert = false, steady = false, autoBg = true;
+        boolean invert = false, autoBg = true;
         String ramp = RAMPS[0][1];
         float zoom = 1;
-        Boolean lastFlip;
+        Boolean fixedFlip;
 
-        boolean flip(float[] ls, boolean paper) {
-            if (!autoBg) return false;
+        static float median(float[] ls, boolean paper) {
             int[] hist = new int[101];
             for (float l : ls) hist[Math.round((paper ? 1 - l : l) * 100)]++;
             int acc = 0, med = 0;
             for (; med < 100; med++) if ((acc += hist[med]) * 2 >= ls.length) break;
-            float m = med / 100f;
-            boolean f = steady && lastFlip != null ? (lastFlip ? m > 0.4f : m > 0.6f) : m > 0.5f;
-            if (steady) lastFlip = f;
-            return f;
+            return med / 100f;
+        }
+
+        float median(BufferedImage img) {
+            int w = Math.min(cols, img.getWidth()), h = Math.max(1, img.getHeight() * w / img.getWidth() / 2);
+            BufferedImage small = downscale(img, w, h);
+            float k = (100 + contrast) / 100f, b = bright / 100f;
+            float[] ls = new float[w * h];
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    int p = small.getRGB(x, y);
+                    float l = (0.299f * ((p >> 16) & 255) + 0.587f * ((p >> 8) & 255) + 0.114f * (p & 255)) / 255f;
+                    l = Math.min(1, Math.max(0, (l - 0.5f) * k + 0.5f + b));
+                    ls[y * w + x] = invert ? 1 - l : l;
+                }
+            }
+            return median(ls, mode == 3);
         }
 
         Settings copy() {
@@ -90,7 +102,7 @@ public class AsciiStudio {
                     ps[y * cols + x] = p;
                 }
             }
-            boolean flip = flip(ls, paper);
+            boolean flip = fixedFlip != null ? fixedFlip : autoBg && median(ls, paper) > 0.5f;
             for (int y = 0; y < rows; y++) {
                 for (int x = 0; x < cols; x++) {
                     float l = flip ? 1 - ls[y * cols + x] : ls[y * cols + x];
@@ -180,7 +192,7 @@ public class AsciiStudio {
         void step(int done, int total, String what);
     }
 
-    static void convertVideo(File in, File out, Settings s, Progress pr) throws Exception {
+    static boolean convertVideo(File in, File out, Settings s, Progress pr) throws Exception {
         String ff = ffmpeg();
         if (ff == null) throw new RuntimeException("нет ffmpeg, поставь его командой: brew install ffmpeg");
         Path tmp = Files.createTempDirectory("ascii");
@@ -193,7 +205,15 @@ public class AsciiStudio {
             if (list == null || list.length == 0) throw new RuntimeException("в видео не нашлось кадров");
             Arrays.sort(list);
             Settings v = s.copy();
-            v.steady = true;
+            v.fixedFlip = false;
+            if (v.autoBg) {
+                int light = 0;
+                for (int i = 0; i < list.length; i++) {
+                    if (v.median(ImageIO.read(list[i])) > 0.5f) light++;
+                    pr.step(i + 1, list.length, "Смотрю кадры");
+                }
+                v.fixedFlip = light * 2 > list.length;
+            }
             for (int i = 0; i < list.length; i++) {
                 BufferedImage img = ImageIO.read(list[i]);
                 ImageIO.write(v.render(img, null), "png", done.resolve(list[i].getName()).toFile());
@@ -216,6 +236,7 @@ public class AsciiStudio {
                 cmd.addAll(tail);
                 run(cmd.toArray(new String[0]));
             }
+            return v.fixedFlip;
         } finally {
             try (var walk = Files.walk(tmp)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
@@ -226,7 +247,16 @@ public class AsciiStudio {
     static int audio(String ff, File in, Path pcm) {
         try { run(ff, "-y", "-i", in.getAbsolutePath(), "-map", "0:a:0", "-ac", "2", "-ar", "48000", "-f", "s16le", pcm.toString()); }
         catch (Exception e) { return 0; }
-        return pcm.toFile().length() > 0 ? 48000 : 0;
+        double got = pcm.toFile().length() / 4.0 / 48000;
+        if (got <= 0) return 0;
+        try {
+            Process p = new ProcessBuilder(new File(new File(ff).getParentFile(), "ffprobe").getPath(), "-v", "error",
+                    "-select_streams", "a:0", "-show_entries", "stream=duration", "-of", "csv=p=0", in.getAbsolutePath()).start();
+            double want = Double.parseDouble(new String(p.getInputStream().readAllBytes()).trim());
+            p.waitFor();
+            if (want > 0 && Math.abs(got / want - 1) > 0.1) return (int) Math.round(48000 * got / want);
+        } catch (Exception ignored) {}
+        return 48000;
     }
 
     Settings st = new Settings();
@@ -536,10 +566,9 @@ public class AsciiStudio {
         videoBtn.setEnabled(false);
         progress.setVisible(true);
         progress.setValue(0);
-        new SwingWorker<Void, Object[]>() {
-            protected Void doInBackground() throws Exception {
-                convertVideo(in, out, s, (d, t, w) -> publish(new Object[]{d, t, w}));
-                return null;
+        new SwingWorker<Boolean, Object[]>() {
+            protected Boolean doInBackground() throws Exception {
+                return convertVideo(in, out, s, (d, t, w) -> publish(new Object[]{d, t, w}));
             }
             protected void process(List<Object[]> chunks) {
                 Object[] c = chunks.get(chunks.size() - 1);
@@ -551,7 +580,11 @@ public class AsciiStudio {
             protected void done() {
                 progress.setVisible(false);
                 videoBtn.setEnabled(isVideo);
-                try { get(); status.setText("Видео готово: " + out.getName()); reveal(out); }
+                try {
+                    boolean flipped = get();
+                    status.setText("Видео готово: " + out.getName() + (flipped ? ". Ролик в основном светлый — инверсия включена на весь ролик" : ""));
+                    reveal(out);
+                }
                 catch (Exception ex) {
                     String m = ex.getCause() != null ? ex.getCause().getMessage() : ex.getMessage();
                     status.setText("Ошибка: " + m);
